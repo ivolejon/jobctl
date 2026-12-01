@@ -533,3 +533,42 @@ func TestUninstallWithoutConfig(t *testing.T) {
 	}
 	s.call(t, 64, "uninstall", "Bad_Name")
 }
+
+func TestMultipleConfigFilesMergeAndPin(t *testing.T) {
+	s := setup(t, "[jobs.base]\ncommand = \"true\"\nschedule = \"daily 02:00\"\n")
+	local := filepath.Join(s.dir, "jobs.local.toml")
+	write(t, local, "[jobs.local-only]\ncommand = \"true\"\nschedule = \"daily 03:00\"\n", 0600)
+
+	out, _ := s.call(t, 0, "list", "--json", "--config", s.cfg, "--config", local)
+	var rows []struct{ Name, Config string }
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		t.Fatalf("decode %q: %v", out, err)
+	}
+	sources := map[string]string{}
+	for _, row := range rows {
+		sources[row.Name] = row.Config
+	}
+	if got, want := sources["base"], s.cfg; got != want {
+		t.Fatalf("base config = %q, want %q", got, want)
+	}
+	if got, want := sources["local-only"], local; got != want {
+		t.Fatalf("local-only config = %q, want %q", got, want)
+	}
+
+	printed, _ := s.call(t, 0, "install", "base", "--print", "--config", s.cfg, "--config", local)
+	if got, want := strings.Count(printed, "--config"), 2; got != want {
+		t.Fatalf("the installed unit names %d config files, want %d:\n%s", got, want, printed)
+	}
+	for _, path := range []string{s.cfg, local} {
+		if !strings.Contains(printed, filepath.Base(path)) {
+			t.Fatalf("the installed unit does not pin %s:\n%s", path, printed)
+		}
+	}
+
+	_, diag := s.call(t, 0, "validate", "--config", s.cfg, "--config", local)
+	for _, path := range []string{s.cfg, local} {
+		if !strings.Contains(diag, "Configuration valid: "+path) {
+			t.Fatalf("validate did not report %s:\n%s", path, diag)
+		}
+	}
+}

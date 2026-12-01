@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,7 +19,7 @@ func TestRender(t *testing.T) {
 				t.Fatal(err)
 			}
 			nice := int64(10)
-			u := Unit{Name: "demo", Cwd: "/srv/project %n", Executable: "/home/local bin/jobctl", Config: `/srv/project %n/a&b "$x".toml`, StateDir: "/srv/project/state", Spec: spec, Nice: &nice, IOIdle: true}
+			u := Unit{Name: "demo", Cwd: "/srv/project %n", Executable: "/home/local bin/jobctl", Configs: []string{`/srv/project %n/a&b "$x".toml`}, StateDir: "/srv/project/state", Spec: spec, Nice: &nice, IOIdle: true}
 			for _, render := range []func(Unit) ([]File, error){Systemd, Launchd} {
 				files, err := render(u)
 				if err != nil {
@@ -41,6 +42,38 @@ func TestRender(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestArgumentsCarryEveryConfig(t *testing.T) {
+	spec, err := Parse("daily 02:05")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := Unit{Name: "demo", Executable: "/bin/jobctl", Configs: []string{"/a/jobs.toml", "/a/jobs.local.toml"}, StateDir: "/state", Spec: spec}
+	want := []string{"run", "demo", "--config", "/a/jobs.toml", "--config", "/a/jobs.local.toml", "--state-dir", "/state", "--trigger", "schedule"}
+	got := u.args()[1:]
+	if len(got) != len(want) {
+		t.Fatalf("args = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("args = %v, want %v", got, want)
+		}
+	}
+	for _, render := range []func(Unit) ([]File, error){Systemd, Launchd} {
+		files, err := render(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if !strings.HasSuffix(f.Name, ".service") && !strings.HasSuffix(f.Name, ".plist") {
+				continue
+			}
+			if strings.Count(f.Content, "--config") != 2 {
+				t.Fatalf("%s does not pin both config files:\n%s", f.Name, f.Content)
+			}
+		}
 	}
 }
 

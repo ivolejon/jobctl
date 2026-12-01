@@ -7,7 +7,8 @@ import (
 )
 
 type options struct {
-	command, config, stateDir, trigger     string
+	command, stateDir, trigger             string
+	configs                                []string
 	names                                  []string
 	json, wait, dryRun, print, force, path bool
 	waitTimeout                            time.Duration
@@ -15,7 +16,7 @@ type options struct {
 
 func parse(args []string) (options, error) {
 	o := options{trigger: "manual", waitTimeout: 30 * time.Minute}
-	global := map[string]*string{"config": &o.config, "state-dir": &o.stateDir}
+	global := map[string]*string{"state-dir": &o.stateDir}
 	switches := map[string]map[string]*bool{
 		"list": {"json": &o.json}, "status": {"json": &o.json}, "run": {"json": &o.json, "wait": &o.wait, "dry-run": &o.dryRun},
 		"logs": {"path": &o.path}, "install": {"print": &o.print, "force": &o.force},
@@ -55,8 +56,9 @@ func parse(args []string) (options, error) {
 		if o.command == "run" && flag == "trigger" {
 			dest = &o.trigger
 		}
+		repeatable := flag == "config"
 		duration := o.command == "run" && flag == "wait-timeout"
-		if dest == nil && !duration {
+		if dest == nil && !duration && !repeatable {
 			return o, fmt.Errorf("unknown flag --%s", flag)
 		}
 		if !equals && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
@@ -72,6 +74,8 @@ func parse(args []string) (options, error) {
 				return o, fmt.Errorf("--wait-timeout requires a positive duration")
 			}
 			o.waitTimeout = d
+		} else if repeatable {
+			o.configs = append(o.configs, val)
 		} else {
 			*dest = val
 		}
