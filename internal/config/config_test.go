@@ -157,12 +157,22 @@ func TestLocate(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(previous) })
 	t.Setenv("JOBCTL_CONFIG", "")
 
+	// macOS reports /private/var for a /var directory, so compare resolved paths.
+	same := func(got, want string) bool {
+		a, err := filepath.EvalSymlinks(got)
+		if err != nil {
+			return false
+		}
+		b, err := filepath.EvalSymlinks(want)
+		return err == nil && a == b
+	}
+
 	main := writeFile(t, dir, "jobs.toml", "[jobs.a]\ncommand = \"true\"\n")
 	paths, err := Locate(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 1 || paths[0] != main {
+	if len(paths) != 1 || !same(paths[0], main) {
 		t.Fatalf("paths = %v, want [%s]", paths, main)
 	}
 
@@ -171,7 +181,7 @@ func TestLocate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 2 || paths[0] != main || paths[1] != local {
+	if len(paths) != 2 || !same(paths[0], main) || !same(paths[1], local) {
 		t.Fatalf("paths = %v, want [%s %s]", paths, main, local)
 	}
 
@@ -188,7 +198,7 @@ func TestLocate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 1 || paths[0] != main {
+	if len(paths) != 1 || !same(paths[0], main) {
 		t.Fatalf("paths = %v, want the environment's single file", paths)
 	}
 }
