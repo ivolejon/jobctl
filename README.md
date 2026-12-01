@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/ivolejon/jobctl/actions/workflows/ci.yml/badge.svg)](https://github.com/ivolejon/jobctl/actions/workflows/ci.yml)
 
-`jobctl` runs shell jobs from a version-controlled `jobs.toml` on Linux and macOS. Run a job on demand or schedule it with systemd or launchd. Both use the same execution path for locking, timeouts, logging, and run receipts. No daemon required.
+`jobctl` runs shell jobs from version-controlled `jobs.toml` files on Linux and macOS, optionally beside a
+`jobs.local.toml` that overrides them. Run a job on demand or schedule it with systemd or launchd. Both use
+the same execution path for locking, timeouts, logging, and run receipts. No daemon required.
 
 ## Quick start
 
@@ -34,6 +36,27 @@ The demo writes `.jobctl-demo.txt` next to the config file. To activate its sche
 ## Configuration
 
 `jobctl` looks for the config file in this order: `--config PATH`, `$JOBCTL_CONFIG`, `./jobs.toml`, then `$XDG_CONFIG_HOME/jobctl/jobs.toml` (default: `~/.config/jobctl/jobs.toml`). Pass `--config` and `--state-dir` before or after the subcommand. Subcommand flags can go on either side of the job name. If a job name starts with `-`, put flags first and use `--` before the name. Relative `cwd` and `env_file` paths are resolved from the config file's directory. `~` and `~/…` expand to the current user's home directory.
+
+### Several config files
+
+One machine often needs a shared, version-controlled file and a local one that a person or a tool may
+change. `jobctl` reads both.
+
+- `--config` may be repeated, and the files load in the order given.
+- Without `--config`, `jobctl` reads `jobs.toml` and, when it exists, `jobs.local.toml` beside it. The same
+  pairing applies to the `$XDG_CONFIG_HOME` location.
+- `$JOBCTL_CONFIG` names exactly one file, with no implicit local file beside it.
+- A job defined in two files is taken from the later file **as a whole**. Fields do not merge, so a local
+  entry restates every field it needs.
+- Each job keeps the directory of the file that defined it, so a relative `cwd` resolves against that file.
+- `list --json` names each job's file in `config`. `install` pins every loaded file in the scheduler unit,
+  so a scheduled run reads the same set. Reinstall after changing which files exist.
+- `validate` checks each file and names every one that fails.
+
+```sh
+jobctl --config jobs.toml --config jobs.local.toml list
+jobctl validate            # jobs.toml and jobs.local.toml
+```
 
 ```toml
 [jobs.nightly-gate]

@@ -88,3 +88,123 @@ func TestDefaultsAndEnvFile(t *testing.T) {
 		t.Fatalf("bad env-file error: %v", err)
 	}
 }
+
+func writeFile(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadAllLetsTheLaterFileReplaceAJob(t *testing.T) {
+	dir := t.TempDir()
+	base := writeFile(t, dir, "jobs.toml", "[jobs.demo]\ncommand = \"base\"\n[jobs.keep]\ncommand = \"keep\"\n")
+	local := writeFile(t, dir, "jobs.local.toml", "[jobs.demo]\ncommand = \"local\"\nenabled = false\n")
+	cfg, err := LoadAll([]string{base, local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.Jobs["demo"].Command, "local"; got != want {
+		t.Fatalf("demo command = %q, want %q", got, want)
+	}
+	if cfg.Jobs["demo"].Enabled {
+		t.Fatal("the local job did not replace the base job as a whole")
+	}
+	if got, want := cfg.Jobs["demo"].Source, local; got != want {
+		t.Fatalf("demo source = %q, want %q", got, want)
+	}
+	if got, want := cfg.Jobs["keep"].Source, base; got != want {
+		t.Fatalf("keep source = %q, want %q", got, want)
+	}
+	if len(cfg.Paths) != 2 || cfg.Paths[0] != base || cfg.Paths[1] != local {
+		t.Fatalf("paths = %v, want [%s %s]", cfg.Paths, base, local)
+	}
+}
+
+func TestLoadAllKeepsEachFilesBaseDirectory(t *testing.T) {
+	root := t.TempDir()
+	one, two := filepath.Join(root, "one"), filepath.Join(root, "two")
+	for _, dir := range []string{one, two} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := writeFile(t, one, "jobs.toml", "[jobs.a]\ncommand = \"true\"\n")
+	local := writeFile(t, two, "jobs.local.toml", "[jobs.b]\ncommand = \"true\"\n")
+	cfg, err := LoadAll([]string{base, local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Jobs["a"].Cwd; got != one {
+		t.Fatalf("job a cwd = %q, want %q", got, one)
+	}
+	if got := cfg.Jobs["b"].Cwd; got != two {
+		t.Fatalf("job b cwd = %q, want %q", got, two)
+	}
+}
+
+func TestLocate(t *testing.T) {
+	dir := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+	t.Setenv("JOBCTL_CONFIG", "")
+
+	main := writeFile(t, dir, "jobs.toml", "[jobs.a]\ncommand = \"true\"\n")
+	paths, err := Locate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != main {
+		t.Fatalf("paths = %v, want [%s]", paths, main)
+	}
+
+	local := writeFile(t, dir, "jobs.local.toml", "[jobs.b]\ncommand = \"true\"\n")
+	paths, err = Locate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[0] != main || paths[1] != local {
+		t.Fatalf("paths = %v, want [%s %s]", paths, main, local)
+	}
+
+	explicit, err := Locate([]string{"b.toml", "a.toml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(explicit) != 2 || !strings.HasSuffix(explicit[0], "b.toml") || !strings.HasSuffix(explicit[1], "a.toml") {
+		t.Fatalf("explicit paths = %v, want the given order and no implicit local file", explicit)
+	}
+
+	t.Setenv("JOBCTL_CONFIG", main)
+	paths, err = Locate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != main {
+		t.Fatalf("paths = %v, want the environment's single file", paths)
+	}
+}
+
+func TestValidateAllReportsEveryFile(t *testing.T) {
+	dir := t.TempDir()
+	good := writeFile(t, dir, "jobs.toml", "[jobs.a]\ncommand = \"true\"\n")
+	bad := writeFile(t, dir, "jobs.local.toml", "[jobs.b]\nschedule = \"daily 25:00\"\n")
+	err := ValidateAll([]string{good, bad})
+	if err == nil {
+		t.Fatal("an invalid second file was accepted")
+	}
+	if !strings.Contains(err.Error(), bad) || !strings.Contains(err.Error(), "command: required") {
+		t.Fatalf("error = %v, want it to name %s", err, bad)
+	}
+	if strings.Contains(err.Error(), good+":") {
+		t.Fatalf("error = %v, want it to leave %s alone", err, good)
+	}
+}

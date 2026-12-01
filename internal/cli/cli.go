@@ -20,7 +20,7 @@ import (
 	"github.com/ivolejon/jobctl/internal/state"
 )
 
-const usage = "Usage: jobctl [--config PATH] [--state-dir PATH] {list|validate|run|stop|status|logs|install|uninstall|version}"
+const usage = "Usage: jobctl [--config PATH]... [--state-dir PATH] {list|validate|run|stop|status|logs|install|uninstall|version}"
 const usageError, configError = 64, 78
 
 type Build struct{ Version, Commit string }
@@ -78,18 +78,20 @@ func Main(args []string, out, diag io.Writer, build Build) int {
 		}
 		return a.result(schedule.Uninstall(root, normalizeNames(a.opts.names)))
 	}
-	path, err := config.Find(a.opts.config)
+	paths, err := config.Locate(a.opts.configs)
 	if err != nil {
 		return a.fail(configError, err)
 	}
 	if a.opts.command == "validate" {
-		if err = config.Validate(path); err != nil {
+		if err = config.ValidateAll(paths); err != nil {
 			return a.fail(configError, err)
 		}
-		fmt.Fprintf(diag, "Configuration valid: %s\n", path)
+		for _, path := range paths {
+			fmt.Fprintf(diag, "Configuration valid: %s\n", path)
+		}
 		return 0
 	}
-	if a.cfg, err = config.Load(path); err != nil {
+	if a.cfg, err = config.LoadAll(paths); err != nil {
 		return a.fail(configError, err)
 	}
 	if a.root, err = state.Resolve(a.opts.stateDir); err != nil {
@@ -197,6 +199,7 @@ func (a app) logs() error {
 
 type summary struct {
 	Name            string     `json:"name"`
+	Config          string     `json:"config"`
 	Schedule        string     `json:"schedule"`
 	Locks           []string   `json:"locks"`
 	Enabled         bool       `json:"enabled"`
@@ -211,7 +214,7 @@ func (a app) report(list bool) error {
 	now := time.Now()
 	for _, name := range a.names() {
 		j := a.cfg.Jobs[name]
-		row := summary{Name: name, Schedule: j.Schedule, Locks: append([]string{}, j.Locks...), Enabled: j.Enabled, Status: "never"}
+		row := summary{Name: name, Config: j.Source, Schedule: j.Schedule, Locks: append([]string{}, j.Locks...), Enabled: j.Enabled, Status: "never"}
 		r, err := state.Latest(a.root, name)
 		if err != nil {
 			return err
@@ -294,7 +297,7 @@ func (a app) install() int {
 			errs = append(errs, fmt.Errorf("job %q requires schedule for install", name))
 			continue
 		}
-		units = append(units, schedule.Unit{Name: name, Cwd: j.Cwd, Executable: executable, Config: a.cfg.Path, StateDir: a.root, Spec: j.Spec, Nice: j.Nice, IOIdle: j.IOIdle})
+		units = append(units, schedule.Unit{Name: name, Cwd: j.Cwd, Executable: executable, Configs: a.cfg.Paths, StateDir: a.root, Spec: j.Spec, Nice: j.Nice, IOIdle: j.IOIdle})
 	}
 	if len(errs) > 0 {
 		return a.fail(configError, errors.Join(errs...))

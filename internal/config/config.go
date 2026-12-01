@@ -23,6 +23,7 @@ var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type Job struct {
 	Name, Command, Cwd, Schedule, Description string
+	Source                                    string
 	Spec                                      schedule.Spec
 	Timeout, KillGrace                        time.Duration
 	Locks                                     []string
@@ -35,8 +36,8 @@ type Job struct {
 }
 
 type Config struct {
-	Path string
-	Jobs map[string]*Job
+	Paths []string
+	Jobs  map[string]*Job
 }
 
 func Keys[V any](m map[string]V) []string {
@@ -62,27 +63,97 @@ func Resolve(path, base string) (string, error) {
 	return filepath.Abs(path)
 }
 
-func Find(path string) (string, error) {
-	if path == "" {
-		path = os.Getenv("JOBCTL_CONFIG")
-	}
-	if path == "" {
-		if _, err := os.Lstat("jobs.toml"); !errors.Is(err, os.ErrNotExist) {
-			path = "jobs.toml"
-		} else {
-			base := os.Getenv("XDG_CONFIG_HOME")
-			if base == "" {
-				base = "~/.config"
+// Locate answers the configuration files a command reads, in load order. An
+// explicit --config wins and may be repeated. Otherwise jobctl pairs the main
+// file with the local file beside it, and the local file wins where both name
+// one job.
+func Locate(explicit []string) ([]string, error) {
+	if len(explicit) > 0 {
+		paths := make([]string, 0, len(explicit))
+		for _, path := range explicit {
+			abs, err := Resolve(path, "")
+			if err != nil {
+				return nil, err
 			}
-			path = filepath.Join(base, "jobctl", "jobs.toml")
+			paths = append(paths, abs)
 		}
+		return paths, nil
 	}
-	return Resolve(path, "")
+	if path := os.Getenv("JOBCTL_CONFIG"); path != "" {
+		abs, err := Resolve(path, "")
+		if err != nil {
+			return nil, err
+		}
+		return []string{abs}, nil
+	}
+	dir := "."
+	if _, err := os.Lstat("jobs.toml"); errors.Is(err, os.ErrNotExist) {
+		base := os.Getenv("XDG_CONFIG_HOME")
+		if base == "" {
+			base = "~/.config"
+		}
+		dir = filepath.Join(base, "jobctl")
+	}
+	main, err := Resolve(filepath.Join(dir, "jobs.toml"), "")
+	if err != nil {
+		return nil, err
+	}
+	paths := []string{main}
+	local, err := Resolve(filepath.Join(dir, "jobs.local.toml"), "")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(local); err == nil {
+		paths = append(paths, local)
+	}
+	return paths, nil
 }
 
-func Load(path string) (*Config, error) { return load(path, false) }
+func Find(path string) (string, error) {
+	paths, err := Locate(configPaths(path))
+	if err != nil {
+		return "", err
+	}
+	return paths[len(paths)-1], nil
+}
 
-func Validate(path string) error { _, err := load(path, true); return err }
+func configPaths(path string) []string {
+	if path == "" {
+		return nil
+	}
+	return []string{path}
+}
+
+func Load(path string) (*Config, error) { return LoadAll([]string{path}) }
+
+// LoadAll merges the files in order. A job defined in a later file replaces the
+// earlier job of that name as a whole, so a local file can restate one job
+// without inheriting the rest of its fields.
+func LoadAll(paths []string) (*Config, error) {
+	cfg := &Config{Paths: paths, Jobs: map[string]*Job{}}
+	for _, path := range paths {
+		one, err := load(path, false)
+		if err != nil {
+			return nil, err
+		}
+		for name, job := range one.Jobs {
+			cfg.Jobs[name] = job
+		}
+	}
+	return cfg, nil
+}
+
+func Validate(path string) error { return ValidateAll([]string{path}) }
+
+func ValidateAll(paths []string) error {
+	var errs []error
+	for _, path := range paths {
+		if _, err := load(path, true); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
 
 func load(path string, checkEnv bool) (*Config, error) {
 	raw, err := os.ReadFile(path)
@@ -127,7 +198,7 @@ func load(path string, checkEnv bool) (*Config, error) {
 		}
 		errs = append(errs, fmt.Errorf("%s:1: %s", path, msg))
 	}
-	cfg := &Config{Path: path, Jobs: map[string]*Job{}}
+	cfg := &Config{Paths: []string{path}, Jobs: map[string]*Job{}}
 	if root.Jobs != nil {
 		if jobs, ok := root.Jobs.(map[string]any); ok {
 			for _, name := range Keys(jobs) {
@@ -143,6 +214,7 @@ func load(path string, checkEnv bool) (*Config, error) {
 				j := validateJob(name, filepath.Dir(path), fields, func(field []string, msg string) {
 					report(append(slices.Clone(prefix), field...), fmt.Sprintf("job %q: %s", name, msg))
 				})
+				j.Source = path
 				j.envFileLine = loc[pathKey([]string{"jobs", name, "env_file"})]
 				cfg.Jobs[name] = j
 				if checkEnv {
@@ -298,7 +370,7 @@ func validateJob(name, base string, fields map[string]any, report func([]string,
 func (c *Config) Environment(j *Job) (map[string]string, error) {
 	env, err := j.Environment()
 	if err != nil {
-		return nil, fmt.Errorf("%s:%d: job %q: env_file: %w", c.Path, max(1, j.envFileLine), j.Name, err)
+		return nil, fmt.Errorf("%s:%d: job %q: env_file: %w", j.Source, max(1, j.envFileLine), j.Name, err)
 	}
 	return env, nil
 }
